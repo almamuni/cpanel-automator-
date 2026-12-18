@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         cPanel + muse.ai Demo Automator
-// @namespace    https://github.com/YOUR_USERNAME/cpanel-automation-userscript
-// @version      1.0.0
+// @namespace    https://github.com/almamuni/cpanel-automator-
+// @version      1.0.1
 // @description  Educational demo userscript: automates cPanel email creation, Roundcube Meta code collection, and muse.ai signup (Violentmonkey / Tampermonkey).
 // @author       Mamun
-// @match        https://*:2083/*
-// @match        https://*:2096/*
+// @match        https://s1301.sgp1.mysecurecloudhost.com/*
 // @match        https://muse.ai/*
 // @match        https://*.muse.ai/*
+// @include      https://*:2083/*
+// @include      https://*:2096/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
@@ -16,10 +17,9 @@
 // @grant        unsafeWindow
 // @run-at       document-idle
 // @noframes
-// @updateURL    https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/cpanel-muse-automator.user.js
-// @downloadURL  https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/cpanel-muse-automator.user.js
+// @updateURL    https://raw.githubusercontent.com/almamuni/cpanel-automator-/main/cpanel-muse-automator.user.js
+// @downloadURL  https://raw.githubusercontent.com/almamuni/cpanel-automator-/main/cpanel-muse-automator.user.js
 // ==/UserScript==
-
 (function () {
   "use strict";
 
