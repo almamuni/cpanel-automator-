@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         cPanel + muse.ai Demo Automator
 // @namespace    https://github.com/almamuni/cpanel-automator-
-// @version      1.0.2
+// @version      1.0.3
 // @description  Educational demo userscript: automates cPanel email creation, Roundcube Meta code collection, and muse.ai signup (Violentmonkey / Tampermonkey).
 // @author       Mamun
 // @match        https://s1301.sgp1.mysecurecloudhost.com/*
@@ -403,44 +403,46 @@
           const link = metaRow.querySelector("a[href*='_uid='], td.subject a, a[href]");
           const rawHref = link ? link.getAttribute("href") || "" : "";
 
-          // Extract REAL numeric IMAP UID (avoid sending encoded rcmrow IDs that cause Roundcube SERVER ERROR!)
+          // Extract REAL numeric IMAP UID (decode base64 like "Mg" -> "2" so Roundcube never throws SERVER ERROR!)
+          const normalizeUid = (val) => {
+            if (!val) return "";
+            const s = String(val).trim();
+            if (/^\d+$/.test(s)) return s;
+            try {
+              const decoded = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
+              const numMatch = decoded.match(/\d+/);
+              if (numMatch) return numMatch[0];
+            } catch (_) {}
+            return "";
+          };
+
           let uid = "";
 
-          // 1) Best source: Roundcube's own message_list.rows registry
-          try {
-            const rcRows = rcWin.rcmail && rcWin.rcmail.message_list && rcWin.rcmail.message_list.rows;
-            if (rcRows) {
-              for (const key of Object.keys(rcRows)) {
-                const entry = rcRows[key];
-                if (entry && (entry.id === metaRow.id || entry.obj === metaRow)) {
-                  const candidate = entry.uid != null ? String(entry.uid) : String(key);
-                  if (candidate) {
-                    uid = candidate;
-                    break;
+          // 1) Best source: _uid= parameter from the row's anchor href
+          if (rawHref) {
+            const m = rawHref.match(/_uid=([^&]+)/);
+            if (m) uid = normalizeUid(decodeURIComponent(m[1]));
+          }
+
+          // 2) Next: Roundcube's own message_list.rows registry (normalized to numeric UID)
+          if (!uid) {
+            try {
+              const rcRows = rcWin.rcmail && rcWin.rcmail.message_list && rcWin.rcmail.message_list.rows;
+              if (rcRows) {
+                for (const key of Object.keys(rcRows)) {
+                  const entry = rcRows[key];
+                  if (entry && (entry.id === metaRow.id || entry.obj === metaRow)) {
+                    uid = normalizeUid(entry.uid != null ? entry.uid : key);
+                    if (uid) break;
                   }
                 }
               }
-            }
-          } catch (_) {}
-
-          // 2) Next: _uid= parameter from the row's anchor href
-          if (!uid && rawHref) {
-            const m = rawHref.match(/_uid=([^&]+)/);
-            if (m) uid = decodeURIComponent(m[1]);
+            } catch (_) {}
           }
 
-          // 3) Next: metaRow.id ("rcmrow<UID>") if purely numeric, else try base64 decode
+          // 3) Next: metaRow.id ("rcmrow<UID>") normalized to numeric UID
           if (!uid && metaRow.id && metaRow.id.startsWith("rcmrow")) {
-            const rawId = metaRow.id.replace(/^rcmrow/, "");
-            if (/^\d+$/.test(rawId)) {
-              uid = rawId;
-            } else {
-              try {
-                const decoded = atob(rawId.replace(/-/g, "+").replace(/_/g, "/"));
-                const numMatch = decoded.match(/\d+/);
-                if (numMatch) uid = numMatch[0];
-              } catch (_) {}
-            }
+            uid = normalizeUid(metaRow.id.replace(/^rcmrow/, ""));
           }
 
           // 4) Last fallback for brand-new inbox (1 = cPanel config, 2 = Meta)
