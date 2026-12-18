@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         cPanel + muse.ai Demo Automator
 // @namespace    https://github.com/almamuni/cpanel-automator-
-// @version      1.0.1
+// @version      1.0.2
 // @description  Educational demo userscript: automates cPanel email creation, Roundcube Meta code collection, and muse.ai signup (Violentmonkey / Tampermonkey).
 // @author       Mamun
 // @match        https://s1301.sgp1.mysecurecloudhost.com/*
@@ -20,6 +20,7 @@
 // @updateURL    https://raw.githubusercontent.com/almamuni/cpanel-automator-/main/cpanel-muse-automator.user.js
 // @downloadURL  https://raw.githubusercontent.com/almamuni/cpanel-automator-/main/cpanel-muse-automator.user.js
 // ==/UserScript==
+
 (function () {
   "use strict";
 
@@ -391,37 +392,93 @@
           continue;
         }
 
-        const rows = Array.from(document.querySelectorAll("#messagelist tr, tr.message"));
+        const rows = Array.from(document.querySelectorAll('tr[id^="rcmrow"], #messagelist tr, tr.message'));
         const metaRow = rows.find((tr) => {
-          const txt = (tr.innerText || "").toLowerCase();
-          return txt.includes("meta") || txt.includes("confirm your email address");
+          const txt = (tr.innerText || tr.textContent || "").toLowerCase();
+          if (txt.includes("client configuration")) return false;
+          return txt.includes("meta") || txt.includes("confirm your email address") || txt.includes("ইমেইল অ্যাড্রেস নিশ্চিত");
         });
 
         if (metaRow) {
+          const link = metaRow.querySelector("a[href*='_uid='], td.subject a, a[href]");
+          const rawHref = link ? link.getAttribute("href") || "" : "";
+
+          // Extract REAL numeric IMAP UID (avoid sending encoded rcmrow IDs that cause Roundcube SERVER ERROR!)
           let uid = "";
-          if (metaRow.id && metaRow.id.startsWith("rcmrow")) {
-            uid = metaRow.id.replace(/^rcmrow/, "");
-          }
-          const link = metaRow.querySelector("a[href*='_uid=']");
-          if (!uid && link) {
-            const m = (link.getAttribute("href") || "").match(/_uid=([^&]+)/);
+
+          // 1) Best source: Roundcube's own message_list.rows registry
+          try {
+            const rcRows = rcWin.rcmail && rcWin.rcmail.message_list && rcWin.rcmail.message_list.rows;
+            if (rcRows) {
+              for (const key of Object.keys(rcRows)) {
+                const entry = rcRows[key];
+                if (entry && (entry.id === metaRow.id || entry.obj === metaRow)) {
+                  const candidate = entry.uid != null ? String(entry.uid) : String(key);
+                  if (candidate) {
+                    uid = candidate;
+                    break;
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+
+          // 2) Next: _uid= parameter from the row's anchor href
+          if (!uid && rawHref) {
+            const m = rawHref.match(/_uid=([^&]+)/);
             if (m) uid = decodeURIComponent(m[1]);
           }
 
+          // 3) Next: metaRow.id ("rcmrow<UID>") if purely numeric, else try base64 decode
+          if (!uid && metaRow.id && metaRow.id.startsWith("rcmrow")) {
+            const rawId = metaRow.id.replace(/^rcmrow/, "");
+            if (/^\d+$/.test(rawId)) {
+              uid = rawId;
+            } else {
+              try {
+                const decoded = atob(rawId.replace(/-/g, "+").replace(/_/g, "/"));
+                const numMatch = decoded.match(/\d+/);
+                if (numMatch) uid = numMatch[0];
+              } catch (_) {}
+            }
+          }
+
+          // 4) Last fallback for brand-new inbox (1 = cPanel config, 2 = Meta)
+          const uidCandidates = [];
+          if (uid) uidCandidates.push(uid);
+          if (!uidCandidates.includes("2")) uidCandidates.push("2");
+          const rowCountUid = String(Math.max(rows.length, 2));
+          if (!uidCandidates.includes(rowCountUid)) uidCandidates.push(rowCountUid);
+
+          const primaryUid = uidCandidates[0];
+
           try {
-            if (uid && rcWin.rcmail && rcWin.rcmail.message_list) {
-              rcWin.rcmail.message_list.select_row(uid, 0, true);
+            if (primaryUid && rcWin.rcmail && rcWin.rcmail.message_list) {
+              rcWin.rcmail.message_list.select_row(primaryUid, 0, true);
             }
           } catch (_) {}
 
           const mbox = (rcWin.rcmail && rcWin.rcmail.env && rcWin.rcmail.env.mailbox) || "INBOX";
-          const previewUrl = uid
-            ? new URL(
-                `?_task=mail&_action=preview&_uid=${encodeURIComponent(uid)}&_mbox=${encodeURIComponent(mbox)}&_framed=1`,
+          const candidateUrls = [];
+          for (const u of uidCandidates) {
+            candidateUrls.push(
+              new URL(
+                `?_task=mail&_action=preview&_uid=${encodeURIComponent(u)}&_mbox=${encodeURIComponent(mbox)}&_framed=1`,
                 location.href
               ).toString()
-            : "";
+            );
+            candidateUrls.push(
+              new URL(
+                `?_task=mail&_action=show&_uid=${encodeURIComponent(u)}&_mbox=${encodeURIComponent(mbox)}`,
+                location.href
+              ).toString()
+            );
+          }
+          if (rawHref && rawHref.includes("_uid=")) {
+            candidateUrls.unshift(new URL(rawHref, location.href).toString());
+          }
 
+          const previewUrl = candidateUrls.find((u) => u.includes("_action=preview")) || candidateUrls[0] || "";
           try {
             const iframe = document.querySelector("iframe#messagecontframe");
             if (iframe && previewUrl) {
@@ -429,24 +486,15 @@
             }
           } catch (_) {}
 
-          const candidateUrls = [];
-          if (previewUrl) candidateUrls.push(previewUrl);
-          if (uid) {
-            candidateUrls.push(
-              new URL(
-                `?_task=mail&_action=show&_uid=${encodeURIComponent(uid)}&_mbox=${encodeURIComponent(mbox)}`,
-                location.href
-              ).toString()
-            );
-          }
-          if (link && link.href) candidateUrls.push(link.href);
-
           let foundCode = null;
+          let matchedUid = primaryUid;
           for (const url of candidateUrls) {
             try {
               const resp = await fetch(url, { credentials: "include" });
               if (!resp.ok) continue;
               const html = await resp.text();
+              if (/server error|সার্ভার থেকে চিঠি আনা গেলোনা/i.test(html)) continue;
+
               const doc = new DOMParser().parseFromString(html, "text/html");
               doc.querySelectorAll("script, style, noscript").forEach((el) => el.remove());
 
@@ -456,14 +504,29 @@
                 text = text.split(emailToStrip).join("");
               }
 
+              // 1) 6-8 char uppercase alphanumeric/numeric code with at least 1 digit (e.g. 0ZER8K, 123456)
               const matches = text.match(/\b(?=[A-Z0-9]{6,8}\b)(?=.*\d)[A-Z0-9]{6,8}\b/g) || [];
               const fresh = matches.find((c) => !seen.has(c));
               if (fresh) {
                 foundCode = fresh;
+                const um = url.match(/_uid=([^&]+)/);
+                if (um) matchedUid = decodeURIComponent(um[1]);
                 break;
               }
 
-              const kwMatch = text.match(/(?:code|confirmation|verify)[^\w\n]{0,25}([A-Z0-9]{6,8})\b/i);
+              // 2) Dashed 6-char code like 123-456 or ABC-123
+              const dashed = text.match(/\b([A-Z0-9]{3})-([A-Z0-9]{3})\b/g) || [];
+              for (const d of dashed) {
+                const clean = d.replace("-", "");
+                if (/\d/.test(clean) && !seen.has(clean)) {
+                  foundCode = clean;
+                  break;
+                }
+              }
+              if (foundCode) break;
+
+              // 3) Keyword-preceded code (English + Bengali)
+              const kwMatch = text.match(/(?:code|confirmation|verify|কোড|নিশ্চিত)[^\w\n]{0,25}([A-Z0-9]{6,8})\b/i);
               if (kwMatch && !seen.has(kwMatch[1].toUpperCase())) {
                 foundCode = kwMatch[1].toUpperCase();
                 break;
@@ -471,8 +534,23 @@
             } catch (_) {}
           }
 
+          // Fallback: check the rendered preview iframe DOM directly
+          if (!foundCode) {
+            await sleep(1200);
+            try {
+              const iframe = document.querySelector("iframe#messagecontframe");
+              const iBody = iframe && iframe.contentDocument && iframe.contentDocument.body;
+              if (iBody) {
+                let iText = iBody.innerText || iBody.textContent || "";
+                if (emailToStrip) iText = iText.split(emailToStrip).join("");
+                const m = (iText.match(/\b(?=[A-Z0-9]{6,8}\b)(?=.*\d)[A-Z0-9]{6,8}\b/g) || []).find((c) => !seen.has(c));
+                if (m) foundCode = m;
+              }
+            } catch (_) {}
+          }
+
           if (foundCode) {
-            log(`[Step 2] Auto-collected Meta code from Roundcube (uid=${uid}): ${foundCode}`);
+            log(`[Step 2] Auto-collected Meta code from Roundcube (uid=${matchedUid}): ${foundCode}`);
             updateRunState({
               collectedCode: foundCode,
               stage: "muse_enter_code",
@@ -480,7 +558,7 @@
             return;
           }
 
-          log(`[Step 2] Found Meta email (uid=${uid}, attempt ${attempt}/15), retrying code parse...`);
+          log(`[Step 2] Found Meta email (uid=${primaryUid}, attempt ${attempt}/15), retrying code parse...`);
           await sleep(2500);
         } else {
           try {
