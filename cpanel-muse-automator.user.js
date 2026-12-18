@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         cPanel + muse.ai Demo Automator
 // @namespace    https://github.com/almamuni/cpanel-automator-
-// @version      1.0.3
+// @version      1.0.4
 // @description  Educational demo userscript: automates cPanel email creation, Roundcube Meta code collection, and muse.ai signup (Violentmonkey / Tampermonkey).
 // @author       Mamun
 // @match        https://s1301.sgp1.mysecurecloudhost.com/*
@@ -171,15 +171,42 @@
   }
 
   function setInputVal(el, val) {
+    el.click();
     el.focus();
-    const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+    const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+    const proto =
+      Object.getOwnPropertyDescriptor(pageWin.HTMLInputElement.prototype, "value") ||
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
     if (proto && proto.set) {
       proto.set.call(el, val);
     } else {
       el.value = val;
     }
-    el.dispatchEvent(new Event("input", { bubbles: true }));
+    try {
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: val, inputType: "insertText" }));
+    } catch (_) {
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }
     el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function findMuseEmailInput() {
+    const selectors = [
+      "input.placeholder\\:text-text-secondary.text-text-primary.w-full",
+      'input[type="email"]',
+      'input[placeholder*="email" i]',
+      'input[placeholder*="ইমেইল"]',
+      'input[placeholder*="মোবাইল"]',
+      "main form input",
+      "section form input",
+      "form input:not([type='hidden']):not([type='checkbox']):not([type='radio'])",
+    ];
+    for (const sel of selectors) {
+      const candidates = Array.from(document.querySelectorAll(sel));
+      const match = candidates.find((el) => el.offsetParent !== null && !el.closest("#cpanel-muse-panel, #cpanel-muse-host"));
+      if (match) return match;
+    }
+    return null;
   }
 
   async function pollUntil(fn, runId, timeoutMs = 20000, intervalMs = 500) {
@@ -631,19 +658,18 @@
 
       log("Checking muse.ai login screen (email box / Use another account)...");
       await pollUntil(() => {
-        const emailInput =
-          document.querySelector("input.placeholder\\:text-text-secondary.text-text-primary.w-full") ||
-          document.querySelector('input[type="email"]');
-        if (emailInput && emailInput.offsetParent !== null) return "email_ready";
+        const emailInput = findMuseEmailInput();
+        if (emailInput) return "email_ready";
 
         const useAnother = Array.from(document.querySelectorAll("button, a, span, div")).find((el) => {
-          if (el.children.length > 0 || el.offsetParent === null) return false;
+          if (el.children.length > 0 || el.offsetParent === null || el.closest("#cpanel-muse-panel, #cpanel-muse-host")) return false;
           const txt = (el.textContent || "").trim().toLowerCase();
           return (
             txt === "use another account" ||
             txt.includes("use another account") ||
             txt.includes("use another") ||
-            txt.includes("another user")
+            txt.includes("another user") ||
+            txt.includes("অন্য অ্যাকাউন্ট")
           );
         });
         if (useAnother) {
@@ -655,7 +681,8 @@
           document.querySelector("div.landing-hero-login.flex.w-full") ||
           document.querySelector("div.landing-hero-login") ||
           Array.from(document.querySelectorAll("button, a")).find((b) =>
-            /log in|sign in/i.test((b.textContent || "").trim())
+            !b.closest("#cpanel-muse-panel, #cpanel-muse-host") &&
+            /log in|sign in|লগইন/i.test((b.textContent || "").trim())
           );
         if (heroLogin) {
           heroLogin.click();
@@ -668,18 +695,16 @@
       checkAbort(runId);
 
       // Handle second "Use another account" prompt if it appeared after hero login
-      const checkEmailInput =
-        document.querySelector("input.placeholder\\:text-text-secondary.text-text-primary.w-full") ||
-        document.querySelector('input[type="email"]');
-      if (!checkEmailInput || checkEmailInput.offsetParent === null) {
+      if (!findMuseEmailInput()) {
         const useAnother = Array.from(document.querySelectorAll("button, a, span, div")).find((el) => {
-          if (el.children.length > 0 || el.offsetParent === null) return false;
+          if (el.children.length > 0 || el.offsetParent === null || el.closest("#cpanel-muse-panel, #cpanel-muse-host")) return false;
           const txt = (el.textContent || "").trim().toLowerCase();
           return (
             txt === "use another account" ||
             txt.includes("use another account") ||
             txt.includes("use another") ||
-            txt.includes("another user")
+            txt.includes("another user") ||
+            txt.includes("অন্য অ্যাকাউন্ট")
           );
         });
         if (useAnother) useAnother.click();
@@ -687,41 +712,46 @@
 
       log(`Submitting email: ${state.activeEmail}`);
       const emailEntered = await pollUntil(() => {
-        const input =
-          document.querySelector("input.placeholder\\:text-text-secondary.text-text-primary.w-full") ||
-          document.querySelector('input[type="email"]') ||
-          document.querySelector("section form input");
+        const input = findMuseEmailInput();
         if (!input) return false;
         setInputVal(input, state.activeEmail);
         return true;
       }, runId, 15000);
       if (!emailEntered) throw new Error("muse.ai email input not found.");
 
-      await sleep(600);
+      await sleep(700);
       checkAbort(runId);
       const submitEmailBtn =
         document.querySelector("section form div:nth-of-type(2) button:not([disabled])") ||
         document.querySelector('section form button[type="submit"]:not([disabled])') ||
-        document.querySelector('form button[type="submit"]:not([disabled])');
+        document.querySelector('form button[type="submit"]:not([disabled])') ||
+        Array.from(document.querySelectorAll("button:not([disabled])")).find(
+          (b) =>
+            !b.closest("#cpanel-muse-panel, #cpanel-muse-host") &&
+            /continue|next|চালিয়ে যান|চালিয়ে যান|পরবর্তী/i.test((b.textContent || "").trim())
+        );
       if (submitEmailBtn) submitEmailBtn.click();
 
       log("Waiting for confirmation code screen or profile form...");
       const nextScreen = await pollUntil(() => {
         const lastName = document.querySelector(
-          'form > div:nth-of-type(1) > div:nth-of-type(2) input, input[name*="last" i], input[placeholder*="Last" i]'
+          'form > div:nth-of-type(1) > div:nth-of-type(2) input, input[name*="last" i], input[placeholder*="Last" i], input[placeholder*="শেষ নাম"]'
         );
-        if (lastName) return "profile";
+        if (lastName && !lastName.closest("#cpanel-muse-panel, #cpanel-muse-host")) return "profile";
 
         const otp = document.querySelector(
-          'input[autocomplete="one-time-code"], input[inputmode="numeric"], input[maxlength="6"], input[placeholder*="code" i]'
+          'input[autocomplete="one-time-code"], input[inputmode="numeric"], input[maxlength="6"], input[placeholder*="code" i], input[placeholder*="কোড"]'
         );
         const text = (document.body.innerText || "").toLowerCase();
         if (
-          otp ||
+          (otp && !otp.closest("#cpanel-muse-panel, #cpanel-muse-host")) ||
           text.includes("confirm your email") ||
           text.includes("verification code") ||
           text.includes("check your email") ||
-          text.includes("enter the code")
+          text.includes("enter the code") ||
+          text.includes("কোড লিখুন") ||
+          text.includes("কোড পাঠিয়েছি") ||
+          text.includes("ইমেইল নিশ্চিত")
         ) {
           return "otp";
         }
